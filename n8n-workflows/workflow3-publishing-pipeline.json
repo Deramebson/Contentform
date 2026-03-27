@@ -1,0 +1,240 @@
+{
+  "name": "Workflow 3 – Publishing Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "publishing-pipeline",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode"
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceRole",
+        "operation": "getAll",
+        "tableId": "platform_content",
+        "filters": { "conditions": [{ "keyName": "job_id", "keyValue": "={{$json.jobId}}", "condition": "eq" }] }
+      },
+      "id": "fetch-content",
+      "name": "Fetch Platform Content",
+      "type": "n8n-nodes-base.supabase",
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            { "value1": "={{$json.mode}}", "operation": "equals", "value2": "scheduled" }
+          ]
+        }
+      },
+      "id": "if-scheduled",
+      "name": "Is Scheduled?",
+      "type": "n8n-nodes-base.if",
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "amount": "={{Math.max(0, new Date($('Webhook Trigger').item.json.scheduledAt) - Date.now())}}",
+        "unit": "milliseconds"
+      },
+      "id": "wait-node",
+      "name": "Wait Until Scheduled Time",
+      "type": "n8n-nodes-base.wait",
+      "position": [850, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            { "value1": "={{$json.platforms}}", "operation": "contains", "value2": "linkedin" }
+          ]
+        }
+      },
+      "id": "if-linkedin",
+      "name": "Publish to LinkedIn?",
+      "type": "n8n-nodes-base.if",
+      "position": [1050, 150]
+    },
+    {
+      "parameters": {
+        "url": "https://api.linkedin.com/v2/ugcPosts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "httpMethod": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{$env.LINKEDIN_ACCESS_TOKEN}}" },
+            { "name": "Content-Type",  "value": "application/json" },
+            { "name": "X-Restli-Protocol-Version", "value": "2.0.0" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "body",
+              "value": "={JSON.stringify({ author: $env.LINKEDIN_PERSON_URN, lifecycleState: 'PUBLISHED', specificContent: { 'com.linkedin.ugc.ShareContent': { shareCommentary: { text: $('Fetch Platform Content').item.json.find(c => c.platform=='linkedin').content_json.post }, shareMediaCategory: 'NONE' } }, visibility: { 'com.linkedin.ugc.MemberNetworkVisibility': 'PUBLIC' } })}"
+            }
+          ]
+        }
+      },
+      "id": "publish-linkedin",
+      "name": "Post to LinkedIn",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [1250, 100]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            { "value1": "={{$json.platforms}}", "operation": "contains", "value2": "x" }
+          ]
+        }
+      },
+      "id": "if-x",
+      "name": "Publish to X?",
+      "type": "n8n-nodes-base.if",
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://api.twitter.com/2/tweets",
+        "authentication": "oAuth1Api",
+        "httpMethod": "POST",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "body",
+              "value": "={JSON.stringify({ text: $('Fetch Platform Content').item.json.find(c => c.platform=='x').content_json.tweet })}"
+            }
+          ]
+        }
+      },
+      "id": "publish-x",
+      "name": "Post to X (Twitter)",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            { "value1": "={{$json.platforms}}", "operation": "contains", "value2": "email" }
+          ]
+        }
+      },
+      "id": "if-email",
+      "name": "Send Email?",
+      "type": "n8n-nodes-base.if",
+      "position": [1050, 450]
+    },
+    {
+      "parameters": {
+        "url": "https://api.resend.com/emails",
+        "httpMethod": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{$env.RESEND_API_KEY}}" },
+            { "name": "Content-Type",  "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "body",
+              "value": "={JSON.stringify({ from: $env.EMAIL_FROM, to: [$env.EMAIL_TO], subject: $('Fetch Platform Content').item.json.find(c => c.platform=='email').content_json.subject, html: $('Fetch Platform Content').item.json.find(c => c.platform=='email').content_json.body })}"
+            }
+          ]
+        }
+      },
+      "id": "send-email",
+      "name": "Send Newsletter (Resend)",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [1250, 500]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceRole",
+        "operation": "update",
+        "tableId": "content_jobs",
+        "filterType": "manual",
+        "filtersUi": {
+          "values": [{ "fieldName": "id", "condition": "eq", "fieldValue": "={{$('Webhook Trigger').item.json.jobId}}" }]
+        },
+        "fieldsUi": { "values": [{ "name": "status", "value": "published" }] }
+      },
+      "id": "update-published",
+      "name": "Update Job: published",
+      "type": "n8n-nodes-base.supabase",
+      "position": [1500, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceRole",
+        "operation": "insert",
+        "tableId": "logs",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "job_id",   "fieldValue": "={{$('Webhook Trigger').item.json.jobId}}" },
+            { "fieldId": "step",     "fieldValue": "publish" },
+            { "fieldId": "status",   "fieldValue": "success" },
+            { "fieldId": "message",  "fieldValue": "=Published to: {{$('Webhook Trigger').item.json.platforms.join(', ')}}" }
+          ]
+        }
+      },
+      "id": "log-success",
+      "name": "Log Success",
+      "type": "n8n-nodes-base.supabase",
+      "position": [1700, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"status\": \"published\", \"jobId\": \"{{$('Webhook Trigger').item.json.jobId}}\"}"
+      },
+      "id": "respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [1900, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger":         { "main": [[{ "node": "Fetch Platform Content", "type": "main", "index": 0 }]] },
+    "Fetch Platform Content":  { "main": [[{ "node": "Is Scheduled?",          "type": "main", "index": 0 }]] },
+    "Is Scheduled?":           { "main": [
+      [{ "node": "Wait Until Scheduled Time", "type": "main", "index": 0 }],
+      [{ "node": "Publish to LinkedIn?",      "type": "main", "index": 0 }]
+    ]},
+    "Wait Until Scheduled Time": { "main": [[{ "node": "Publish to LinkedIn?",  "type": "main", "index": 0 }]] },
+    "Publish to LinkedIn?":    { "main": [
+      [{ "node": "Post to LinkedIn",    "type": "main", "index": 0 }],
+      [{ "node": "Publish to X?",       "type": "main", "index": 0 }]
+    ]},
+    "Post to LinkedIn":        { "main": [[{ "node": "Publish to X?",           "type": "main", "index": 0 }]] },
+    "Publish to X?":           { "main": [
+      [{ "node": "Post to X (Twitter)", "type": "main", "index": 0 }],
+      [{ "node": "Send Email?",         "type": "main", "index": 0 }]
+    ]},
+    "Post to X (Twitter)":     { "main": [[{ "node": "Send Email?",             "type": "main", "index": 0 }]] },
+    "Send Email?":             { "main": [
+      [{ "node": "Send Newsletter (Resend)", "type": "main", "index": 0 }],
+      [{ "node": "Update Job: published",   "type": "main", "index": 0 }]
+    ]},
+    "Send Newsletter (Resend)":{ "main": [[{ "node": "Update Job: published",   "type": "main", "index": 0 }]] },
+    "Update Job: published":   { "main": [[{ "node": "Log Success",             "type": "main", "index": 0 }]] },
+    "Log Success":             { "main": [[{ "node": "Respond to Webhook",      "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": ["content-automation"],
+  "versionId": "1"
+}

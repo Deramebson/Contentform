@@ -1,0 +1,185 @@
+{
+  "name": "Workflow 2 – Adaptation Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "adaptation-pipeline",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode"
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceRole",
+        "operation": "getAll",
+        "tableId": "selected_draft",
+        "filters": { "conditions": [{ "keyName": "job_id", "keyValue": "={{$json.jobId}}", "condition": "eq" }] },
+        "options": { "select": "*, drafts(*)" }
+      },
+      "id": "fetch-draft",
+      "name": "Fetch Selected Draft",
+      "type": "n8n-nodes-base.supabase",
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "complete",
+        "modelId": { "__rl": true, "value": "gpt-4o", "mode": "list" },
+        "messages": {
+          "values": [
+            { "role": "system", "content": "You are a LinkedIn content expert. Use PAS (Problem→Agitate→Solution). Short paragraphs (2-3 lines), bullets with • or ✅, 3-5 emojis max, end with CTA. Return JSON: { post: string, image_suggestion: string }" },
+            { "role": "user",   "content": "=Title: {{$json.drafts.title}}\n\nBody:\n{{$json.drafts.body}}" }
+          ]
+        },
+        "options": { "maxTokens": 800, "temperature": 0.6, "responseFormat": "json_object" }
+      },
+      "id": "ai-linkedin",
+      "name": "AI: LinkedIn Post",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "position": [700, 150]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "complete",
+        "modelId": { "__rl": true, "value": "gpt-4o", "mode": "list" },
+        "messages": {
+          "values": [
+            { "role": "system", "content": "You are a Twitter/X expert. Start with main insight, one idea per tweet, punchy and concise, max 2 hashtags. Return JSON: { tweet: string, thread: string[] }" },
+            { "role": "user",   "content": "=Title: {{$json.drafts.title}}\n\nBody:\n{{$json.drafts.body}}" }
+          ]
+        },
+        "options": { "maxTokens": 500, "temperature": 0.7, "responseFormat": "json_object" }
+      },
+      "id": "ai-x",
+      "name": "AI: X (Twitter) Post",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "complete",
+        "modelId": { "__rl": true, "value": "gpt-4o", "mode": "list" },
+        "messages": {
+          "values": [
+            { "role": "system", "content": "You are an email newsletter expert. 1-3 sentence intro, skimmable body with bullets, optional quick tip, CTA, friendly sign-off, 250-600 words. Return JSON: { subject: string, preview_text: string, body: string }" },
+            { "role": "user",   "content": "=Title: {{$json.drafts.title}}\n\nBody:\n{{$json.drafts.body}}" }
+          ]
+        },
+        "options": { "maxTokens": 900, "temperature": 0.5, "responseFormat": "json_object" }
+      },
+      "id": "ai-email",
+      "name": "AI: Email Newsletter",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "position": [700, 450]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceRole",
+        "operation": "upsert",
+        "tableId": "platform_content",
+        "conflictColumns": "job_id,platform",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "job_id",       "fieldValue": "={{$('Webhook Trigger').item.json.jobId}}" },
+            { "fieldId": "platform",     "fieldValue": "linkedin" },
+            { "fieldId": "content_json", "fieldValue": "={{JSON.stringify($('AI: LinkedIn Post').item.json)}}" }
+          ]
+        }
+      },
+      "id": "store-linkedin",
+      "name": "Store LinkedIn Content",
+      "type": "n8n-nodes-base.supabase",
+      "position": [950, 150]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceRole",
+        "operation": "upsert",
+        "tableId": "platform_content",
+        "conflictColumns": "job_id,platform",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "job_id",       "fieldValue": "={{$('Webhook Trigger').item.json.jobId}}" },
+            { "fieldId": "platform",     "fieldValue": "x" },
+            { "fieldId": "content_json", "fieldValue": "={{JSON.stringify($('AI: X (Twitter) Post').item.json)}}" }
+          ]
+        }
+      },
+      "id": "store-x",
+      "name": "Store X Content",
+      "type": "n8n-nodes-base.supabase",
+      "position": [950, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceRole",
+        "operation": "upsert",
+        "tableId": "platform_content",
+        "conflictColumns": "job_id,platform",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "job_id",       "fieldValue": "={{$('Webhook Trigger').item.json.jobId}}" },
+            { "fieldId": "platform",     "fieldValue": "email" },
+            { "fieldId": "content_json", "fieldValue": "={{JSON.stringify($('AI: Email Newsletter').item.json)}}" }
+          ]
+        }
+      },
+      "id": "store-email",
+      "name": "Store Email Content",
+      "type": "n8n-nodes-base.supabase",
+      "position": [950, 450]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceRole",
+        "operation": "update",
+        "tableId": "content_jobs",
+        "filterType": "manual",
+        "filtersUi": {
+          "values": [{ "fieldName": "id", "condition": "eq", "fieldValue": "={{$('Webhook Trigger').item.json.jobId}}" }]
+        },
+        "fieldsUi": { "values": [{ "name": "status", "value": "ready_to_publish" }] }
+      },
+      "id": "update-job",
+      "name": "Update Job: ready_to_publish",
+      "type": "n8n-nodes-base.supabase",
+      "position": [1150, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"status\": \"ready_to_publish\", \"jobId\": \"{{$('Webhook Trigger').item.json.jobId}}\"}"
+      },
+      "id": "respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [1350, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger":         { "main": [[{ "node": "Fetch Selected Draft", "type": "main", "index": 0 }]] },
+    "Fetch Selected Draft":    { "main": [[
+      { "node": "AI: LinkedIn Post",    "type": "main", "index": 0 },
+      { "node": "AI: X (Twitter) Post", "type": "main", "index": 0 },
+      { "node": "AI: Email Newsletter", "type": "main", "index": 0 }
+    ]] },
+    "AI: LinkedIn Post":       { "main": [[{ "node": "Store LinkedIn Content", "type": "main", "index": 0 }]] },
+    "AI: X (Twitter) Post":    { "main": [[{ "node": "Store X Content",        "type": "main", "index": 0 }]] },
+    "AI: Email Newsletter":    { "main": [[{ "node": "Store Email Content",     "type": "main", "index": 0 }]] },
+    "Store LinkedIn Content":  { "main": [[{ "node": "Update Job: ready_to_publish", "type": "main", "index": 0 }]] },
+    "Store X Content":         { "main": [[{ "node": "Update Job: ready_to_publish", "type": "main", "index": 0 }]] },
+    "Store Email Content":     { "main": [[{ "node": "Update Job: ready_to_publish", "type": "main", "index": 0 }]] },
+    "Update Job: ready_to_publish": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": ["content-automation"],
+  "versionId": "1"
+}

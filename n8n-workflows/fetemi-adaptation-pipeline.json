@@ -1,0 +1,361 @@
+{
+  "name": "fetemi-adaptation-pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "adaptation-pipeline",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "c6cf241a-d1ca-42e1-9b9a-da152196fb2c",
+      "name": "Webhook",
+      "webhookId": "d6307462-df47-461e-89aa-b2739ee3f473",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "EqbovBt0CQN8GmB2",
+          "name": "fetemi-webhook-secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const body    = $input.first().json.body || $input.first().json;\nconst jobId   = body.jobId;\nconst draftId = body.draftId;\n\n// ── FIELD VALIDATION ──\nif (!jobId || jobId.trim().length === 0) {\n  throw new Error('VALIDATION_FAILED: jobId is missing.');\n}\nif (!draftId || draftId.trim().length === 0) {\n  throw new Error('VALIDATION_FAILED: draftId is missing.');\n}\n\nconst supabaseUrl = $env.SUPABASE_URL;\nconst supabaseKey = $env.SUPABASE_SERVICE_KEY;\n\n// ── LIFECYCLE GUARD: Check job status ──\nconst jobResponse = await $helpers.request({\n  method: 'GET',\n  url: `${supabaseUrl}/rest/v1/content_jobs?id=eq.${jobId.trim()}&select=id,status`,\n  headers: {\n    'apikey': supabaseKey,\n    'Authorization': `Bearer ${supabaseKey}`\n  }\n});\n\nconst jobs = JSON.parse(jobResponse);\n\nif (!jobs || jobs.length === 0) {\n  throw new Error(`LIFECYCLE_GUARD: Job ${jobId} not found.`);\n}\n\nconst job = jobs[0];\n\nif (job.status !== 'draft_selected') {\n  throw new Error(\n    `LIFECYCLE_GUARD: Job is \"${job.status}\". ` +\n    `Adaptation only runs on \"draft_selected\" jobs. Possible duplicate call.`\n  );\n}\n\n// ── OWNERSHIP CHECK: Verify draft belongs to this job ──\nconst draftResponse = await $helpers.request({\n  method: 'GET',\n  url: `${supabaseUrl}/rest/v1/drafts?id=eq.${draftId.trim()}&job_id=eq.${jobId.trim()}&select=id,job_id,title,body`,\n  headers: {\n    'apikey': supabaseKey,\n    'Authorization': `Bearer ${supabaseKey}`\n  }\n});\n\nconst drafts = JSON.parse(draftResponse);\n\nif (!drafts || drafts.length === 0) {\n  throw new Error(\n    `OWNERSHIP_GUARD: Draft ${draftId} does not exist or does not belong to job ${jobId}.`\n  );\n}\n\nconst draft = drafts[0];\n\nreturn [{\n  json: {\n    jobId:      jobId.trim(),\n    draftId:    draftId.trim(),\n    draftTitle: draft.title,\n    draftBody:  draft.body\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        0
+      ],
+      "id": "6e03e073-1b0e-4096-ba9a-42abeffb7309",
+      "name": "Validate & Guard State"
+    },
+    {
+      "parameters": {
+        "jsCode": "const jobId      = $input.first().json.jobId;\nconst draftId    = $input.first().json.draftId;\nconst draftTitle = $input.first().json.draftTitle;\nconst draftBody  = $input.first().json.draftBody;\n\nreturn [\n  {\n    json: {\n      jobId,\n      draftId,\n      draftTitle,\n      draftBody,\n      platform: 'linkedin',\n      platformInstruction: `Rewrite the article as a LinkedIn post.\n\nReturn a JSON object with exactly these fields:\n{\n  \"post\": \"the full post text\",\n  \"hashtags\": [\"hashtag1\", \"hashtag2\", \"hashtag3\"],\n  \"image_suggestion\": \"describe a compelling image\"\n}\n\nRULES — follow all of these exactly:\n- Use PAS framework: open with a Problem (1-2 lines), Agitate it (1-2 lines), then offer the Solution\n- Total post text: maximum 1300 characters\n- Short paragraphs — 2-3 lines maximum\n- Use bullet points with • or ✅ where they add clarity\n- Use 3-5 emojis maximum, placed naturally — not at the start of every line\n- End with a clear Call To Action — a direct question or a specific instruction\n- Do NOT include hashtags inside the post field — put them in the hashtags array\n- Tone: human and conversational, not corporate\n\nReturn only the JSON object. No preamble. No explanation.`\n    }\n  },\n  {\n    json: {\n      jobId,\n      draftId,\n      draftTitle,\n      draftBody,\n      platform: 'twitter',\n      platformInstruction: `Rewrite the article as a Twitter/X thread.\n\nReturn a JSON object with exactly these fields:\n{\n  \"tweet\": \"single standalone tweet — the single most valuable insight, under 280 characters\",\n  \"thread\": [\n    \"Tweet 1/5: opening hook\",\n    \"Tweet 2/5: expand on core idea\",\n    \"Tweet 3/5: key insight or data point\",\n    \"Tweet 4/5: practical takeaway\",\n    \"Tweet 5/5: call to action + 1-2 hashtags\"\n  ]\n}\n\nRULES:\n- Each thread item must be under 280 characters including the label\n- One idea per tweet — no padding\n- Lead with value, not context\n- Max 2 hashtags, only in the final tweet\n- Make each tweet punchy and able to stand alone\n\nNOTE: This content will be posted manually. X API automated posting requires a paid plan.\nReturn only the JSON object. No preamble.`\n    }\n  },\n  {\n    json: {\n      jobId,\n      draftId,\n      draftTitle,\n      draftBody,\n      platform: 'email',\n      platformInstruction: `Rewrite the article as an email newsletter.\n\nReturn a JSON object with exactly these fields:\n{\n  \"subject\": \"compelling subject line\",\n  \"preview_text\": \"preview text max 90 characters\",\n  \"body\": \"full email body text\"\n}\n\nRULES:\n- Subject: 6-10 words, creates curiosity or states clear value, no ALL CAPS\n- Preview text must complement the subject, not repeat it\n- Body structure:\n  1. Opening: 1-3 sentence hook\n  2. Main value: skimmable with short paragraphs and occasional bullet points\n  3. Optional: one bonus tip or resource\n  4. CTA: one clear specific action\n  5. Sign-off: \"Until next time, The Fetemi Team\"\n- Total body: 250-600 words\n- Tone: smart trusted friend — not a corporate newsletter\n- End body with exactly this line: To unsubscribe click here: {{UNSUBSCRIBE_LINK}}\n\nReturn only the JSON object. No preamble.`\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        416,
+        0
+      ],
+      "id": "c3602ab3-545d-43df-9643-ccd4acca799a",
+      "name": "Prepare Adaptation Items"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o",
+          "mode": "list",
+          "cachedResultName": "GPT-4O"
+        },
+        "responses": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a multi-platform content specialist. You transform articles into platform-specific formats. You follow formatting rules exactly and always return valid JSON."
+            },
+            {
+              "content": "=Article Title: {{ $json.draftTitle }}\n\nArticle Body:\n{{ $json.draftBody }}\n\nPlatform instruction:\n{{ $json.platformInstruction }}"
+            }
+          ]
+        },
+        "builtInTools": {},
+        "options": {
+          "maxTokens": 1000,
+          "textFormat": {
+            "textOptions": {
+              "type": "json_object"
+            }
+          },
+          "temperature": 0.6
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.1,
+      "position": [
+        624,
+        0
+      ],
+      "id": "0da5baf1-8d53-4bb5-99de-20340ff9ec1c",
+      "name": "AI Adapt for Platform",
+      "credentials": {
+        "openAiApi": {
+          "id": "LDeavkIKywRAv26n",
+          "name": "OpenAi account 8"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items   = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const rawContent = item.json.choices?.[0]?.message?.content;\n\n  if (!rawContent || rawContent.trim().length === 0) {\n    throw new Error(\n      `ADAPTATION_INVALID: OpenAI returned empty content for platform \"${item.json.platform}\".`\n    );\n  }\n\n  // Parse the JSON response\n  let parsed;\n  try {\n    const cleaned = rawContent\n      .replace(/```json/gi, '')\n      .replace(/```/g, '')\n      .trim();\n    parsed = JSON.parse(cleaned);\n  } catch (e) {\n    throw new Error(\n      `ADAPTATION_INVALID: Could not parse AI response for \"${item.json.platform}\" as JSON. ` +\n      `Error: ${e.message}. First 200 chars: ${rawContent.substring(0, 200)}`\n    );\n  }\n\n  // Platform-specific validation\n  const platform = item.json.platform;\n\n  if (platform === 'linkedin') {\n    if (!parsed.post || parsed.post.trim().length < 50) {\n      throw new Error('ADAPTATION_INVALID: LinkedIn post is missing or too short.');\n    }\n    if (parsed.post.length > 1400) {\n      throw new Error(`ADAPTATION_INVALID: LinkedIn post too long: ${parsed.post.length} characters.`);\n    }\n  }\n\n  if (platform === 'twitter') {\n    if (!parsed.tweet) {\n      throw new Error('ADAPTATION_INVALID: Twitter single tweet is missing.');\n    }\n    if (parsed.tweet.length > 280) {\n      throw new Error(`ADAPTATION_INVALID: Twitter tweet exceeds 280 chars: ${parsed.tweet.length}`);\n    }\n    if (!parsed.thread || !Array.isArray(parsed.thread) || parsed.thread.length === 0) {\n      throw new Error('ADAPTATION_INVALID: Twitter thread array is missing or empty.');\n    }\n  }\n\n  if (platform === 'email') {\n    if (!parsed.subject || parsed.subject.trim().length === 0) {\n      throw new Error('ADAPTATION_INVALID: Email subject line is missing.');\n    }\n    if (!parsed.body || parsed.body.trim().split(' ').length < 50) {\n      throw new Error('ADAPTATION_INVALID: Email body is missing or too short.');\n    }\n  }\n\n  results.push({\n    json: {\n      jobId:        item.json.jobId,\n      draftId:      item.json.draftId,\n      platform:     platform,\n      contentJson:  parsed,\n      subjectLine:  platform === 'email' ? parsed.subject : null\n    }\n  });\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        976,
+        0
+      ],
+      "id": "13d53430-c8d5-4f5a-bcc5-065bbd21be40",
+      "name": "Validate Adaptation Outputs"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1184,
+        0
+      ],
+      "id": "22da51d4-9c34-4625-a050-5aa556835dff",
+      "name": "Store Platform Content",
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const first = $input.first();\nreturn [{ json: { jobId: first.json.jobId } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1392,
+        0
+      ],
+      "id": "95a8bbb1-ad16-424b-882a-7c57a7d488e0",
+      "name": "Deduplicate — Take First Item Only"
+    },
+    {
+      "parameters": {
+        "operation": "update"
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1600,
+        0
+      ],
+      "id": "68687c83-e280-4e7d-8bac-e970dec9f42d",
+      "name": "Update Job: ready_to_publish"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"ready_to_publish\",\n  \"jobId\": \"={{ $('Validate & Guard State').item.json.jobId }}\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1808,
+        0
+      ],
+      "id": "ac017aee-472f-451e-a578-515d5d9793a3",
+      "name": "Respond: Success"
+    },
+    {
+      "parameters": {
+        "jsCode": "const errorData = $input.first().json;\nconst jobId = $('Validate Input & Guard State').item?.json?.jobId || 'unknown';\n\nreturn [{\n  json: {\n    jobId,\n    workflowStage: 'content-pipeline',\n    errorMessage: errorData.error?.message || JSON.stringify(errorData.error) || 'Unknown error',\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        16,
+        368
+      ],
+      "id": "38cd44d9-9981-4ca8-9a61-c4deafd232fc",
+      "name": "Build Error Payload"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        224,
+        368
+      ],
+      "id": "3e878c1f-c9eb-4c6d-8dd6-a63961ddf92f",
+      "name": "Log Error to Supabase"
+    },
+    {
+      "parameters": {
+        "operation": "update"
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        432,
+        368
+      ],
+      "id": "eb9646d9-a586-492e-a0df-85024c6add63",
+      "name": "Mark Job as Failed"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"failed\",\n  \"error\": \"={{ $('Build Error Payload').item.json.errorMessage }}\"\n}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        640,
+        368
+      ],
+      "id": "b07be77f-edb2-44a5-8fbd-147dc673e6a9",
+      "name": "Respond: Error"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate & Guard State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Guard State": {
+      "main": [
+        [
+          {
+            "node": "Prepare Adaptation Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Adaptation Items": {
+      "main": [
+        [
+          {
+            "node": "AI Adapt for Platform",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Adapt for Platform": {
+      "main": [
+        [
+          {
+            "node": "Validate Adaptation Outputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Adaptation Outputs": {
+      "main": [
+        [
+          {
+            "node": "Store Platform Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Platform Content": {
+      "main": [
+        [
+          {
+            "node": "Deduplicate — Take First Item Only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduplicate — Take First Item Only": {
+      "main": [
+        [
+          {
+            "node": "Update Job: ready_to_publish",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Job: ready_to_publish": {
+      "main": [
+        [
+          {
+            "node": "Respond: Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond: Success": {
+      "main": [
+        []
+      ]
+    },
+    "Build Error Payload": {
+      "main": [
+        [
+          {
+            "node": "Log Error to Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error to Supabase": {
+      "main": [
+        [
+          {
+            "node": "Mark Job as Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Job as Failed": {
+      "main": [
+        [
+          {
+            "node": "Respond: Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "a838a307-fe87-4c8a-8f25-5ee331d76366",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "2deb896e35ece9893afc9da762628a38544c5bbfa04f1b5dd4fa4b88c3111cde"
+  },
+  "id": "vDVig87fCu1POrFt",
+  "tags": []
+}

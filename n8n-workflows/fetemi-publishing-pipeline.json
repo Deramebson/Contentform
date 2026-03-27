@@ -1,0 +1,533 @@
+{
+  "name": "fetemi-publishing-pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "publishing-pipeline",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "2bb86ea8-b11d-4943-b590-5788f24fe3b1",
+      "name": "Webhook",
+      "webhookId": "61d13e25-ec94-438e-a75b-71a252342e50",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "EqbovBt0CQN8GmB2",
+          "name": "fetemi-webhook-secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const body        = $input.first().json.body || $input.first().json;\nconst jobId       = body.jobId;\nconst mode        = body.mode || 'immediate';\nconst scheduledAt = body.scheduledAt || null;\n\nif (!jobId || jobId.trim().length === 0) {\n  throw new Error('VALIDATION_FAILED: jobId is required.');\n}\n\nconst supabaseUrl = $env.SUPABASE_URL;\nconst supabaseKey = $env.SUPABASE_SERVICE_KEY;\n\n// ── LIFECYCLE GUARD ──\nconst jobResponse = await $helpers.request({\n  method: 'GET',\n  url: `${supabaseUrl}/rest/v1/content_jobs?id=eq.${jobId.trim()}&select=id,status`,\n  headers: {\n    'apikey': supabaseKey,\n    'Authorization': `Bearer ${supabaseKey}`\n  }\n});\n\nconst jobs = JSON.parse(jobResponse);\n\nif (!jobs || jobs.length === 0) {\n  throw new Error(`LIFECYCLE_GUARD: Job ${jobId} not found.`);\n}\n\nconst job = jobs[0];\n\nif (job.status !== 'ready_to_publish') {\n  throw new Error(\n    `LIFECYCLE_GUARD: Job is \"${job.status}\". ` +\n    `Publishing only allowed from \"ready_to_publish\" status. ` +\n    `This may be a duplicate publish request.`\n  );\n}\n\n// ── ACQUIRE PUBLISHING LOCK ──\n// Set status to 'publishing' IMMEDIATELY before any API calls.\n// Any second request arriving now will hit 'publishing' and be blocked above.\nawait $helpers.request({\n  method: 'PATCH',\n  url: `${supabaseUrl}/rest/v1/content_jobs?id=eq.${jobId.trim()}`,\n  headers: {\n    'apikey':        supabaseKey,\n    'Authorization': `Bearer ${supabaseKey}`,\n    'Content-Type':  'application/json',\n    'Prefer':        'return=minimal'\n  },\n  body: JSON.stringify({\n    status:     'publishing',\n    updated_at: new Date().toISOString()\n  })\n});\n\nreturn [{\n  json: {\n    jobId:       jobId.trim(),\n    mode,\n    scheduledAt\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        0
+      ],
+      "id": "da95f427-7302-4244-83fb-87ac8f47fd8c",
+      "name": "Guard State & Acquire Publishing Lock"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "17013e64-4de7-406f-9c99-1fbc1d88388f",
+              "leftValue": "={{ $json.mode }}",
+              "rightValue": "scheduled",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        416,
+        0
+      ],
+      "id": "52adcf2d-ed2c-4935-a570-29ff53dcc9d7",
+      "name": "Is Scheduled?"
+    },
+    {
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{ $json.scheduledAt }}"
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        624,
+        -96
+      ],
+      "id": "f588c414-98f5-4867-8500-5964d4ac3ef7",
+      "name": "Wait Until Scheduled Time",
+      "webhookId": "300dc8eb-f5e5-49d0-8d0d-3365c6626ac4"
+    },
+    {
+      "parameters": {
+        "operation": "get"
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        848,
+        16
+      ],
+      "id": "aeb826c7-9aed-4c38-a6c0-1b7f6ab002e5",
+      "name": "Fetch Platform Content"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items   = $input.all();\nconst jobId   = $('Guard State & Acquire Publishing Lock').item.json.jobId;\nconst mode    = $('Guard State & Acquire Publishing Lock').item.json.mode;\n\nif (!items || items.length === 0) {\n  throw new Error('PUBLISH_FAILED: No platform content found in Supabase for this job. Has the adaptation pipeline run?');\n}\n\nconst contentMap = {};\n\nfor (const item of items) {\n  const platform    = item.json.platform;\n  const contentJson = typeof item.json.content_json === 'string'\n    ? JSON.parse(item.json.content_json)\n    : item.json.content_json;\n\n  contentMap[platform] = contentJson;\n}\n\n// Validate we have at minimum LinkedIn and Email content\nif (!contentMap['linkedin']) {\n  throw new Error('PUBLISH_FAILED: LinkedIn content missing from platform_content table.');\n}\nif (!contentMap['email']) {\n  throw new Error('PUBLISH_FAILED: Email content missing from platform_content table.');\n}\n\nreturn [{\n  json: {\n    jobId,\n    mode,\n    linkedin: contentMap['linkedin'],\n    twitter:  contentMap['twitter']  || null,\n    email:    contentMap['email']\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1056,
+        16
+      ],
+      "id": "5beece44-d810-4c1f-b075-94b5311d5b88",
+      "name": "Prepare Publishing Data"
+    },
+    {
+      "parameters": {
+        "postAs": "organization",
+        "organization": "112525165",
+        "text": "={{ $json.linkedin.post }}  {{ $json.linkedin.hashtags ? $json.linkedin.hashtags.join(' ') : '' }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.linkedIn",
+      "typeVersion": 1,
+      "position": [
+        1264,
+        16
+      ],
+      "id": "e533b445-eccd-4656-9dd4-cd0b3ea3e12a",
+      "name": "Post to LinkedIn",
+      "retryOnFail": true,
+      "credentials": {
+        "linkedInOAuth2Api": {
+          "id": "fdrDvWv4Nq4JJ4UV",
+          "name": "LinkedIn OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "7e32abb9-974b-46fe-ac17-e9bf06cbe838",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "empty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1472,
+        16
+      ],
+      "id": "7a107bf1-705d-40e1-a665-70645d142741",
+      "name": "Did LinkedIn Post Succeed?"
+    },
+    {
+      "parameters": {
+        "operation": "update"
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1680,
+        112
+      ],
+      "id": "36a68895-5920-4fe4-ad52-b394b3bd9d30",
+      "name": "Mark LinkedIn Failed"
+    },
+    {
+      "parameters": {
+        "operation": "update"
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1680,
+        -80
+      ],
+      "id": "a4c3ab5a-484c-488d-999e-831860d5a71e",
+      "name": "Mark LinkedIn Published"
+    },
+    {
+      "parameters": {
+        "operation": "get"
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        1888,
+        -80
+      ],
+      "id": "b2668f4f-e822-4662-97c7-ec21fa3a1876",
+      "name": "Fetch Active Subscribers"
+    },
+    {
+      "parameters": {
+        "jsCode": "const subscribers = $input.all();\nconst emailContent = $('Prepare Publishing Data').item.json.email;\nconst jobId        = $('Guard State & Acquire Publishing Lock').item.json.jobId;\nconst frontendUrl  = $env.FRONTEND_URL || 'https://yoursite.com';\n\nif (!subscribers || subscribers.length === 0) {\n  // No subscribers — skip gracefully\n  // Return a placeholder item so the workflow can continue\n  return [{\n    json: {\n      skipEmail:    true,\n      reason:       'No active subscribers found',\n      emailCount:   0,\n      jobId\n    }\n  }];\n}\n\nconst emailItems = subscribers.map(sub => ({\n  json: {\n    jobId,\n    skipEmail:   false,\n    toEmail:     sub.json.email,\n    toName:      sub.json.name || '',\n    subject:     emailContent.subject,\n    previewText: emailContent.preview_text || '',\n    body:        (emailContent.body || '').replace(\n      '{{UNSUBSCRIBE_LINK}}',\n      `${frontendUrl}/api/unsubscribe?email=${encodeURIComponent(sub.json.email)}`\n    )\n  }\n}));\n\nreturn emailItems;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2096,
+        -80
+      ],
+      "id": "09ad1149-1ac1-4f9c-a610-930455600050",
+      "name": "Prepare Email Send Items"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "b7e18322-8acd-47d7-9908-57878ad5837d",
+              "leftValue": "={{ $json.skipEmail }}",
+              "rightValue": "false",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2304,
+        -80
+      ],
+      "id": "ebff4717-68fb-4fe6-be39-ace960a024c1",
+      "name": "Has Subscribers?"
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.toEmail }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.body }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2512,
+        -144
+      ],
+      "id": "428a5f4a-cfb2-4011-a657-f6fa96de36d4",
+      "name": "Send Newsletter Email",
+      "webhookId": "3ff93f2a-b39d-40be-8def-89692da523ca",
+      "retryOnFail": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "n6X7BhzDoHHhYGbr",
+          "name": "Gmail account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const first = $input.first();\nreturn [{ json: { jobId: first.json.jobId } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2720,
+        -144
+      ],
+      "id": "a3e9dc46-558f-4da9-8a8f-daf320c52204",
+      "name": "Deduplicate — Take First Item Only"
+    },
+    {
+      "parameters": {
+        "operation": "update"
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        2928,
+        -144
+      ],
+      "id": "0c0df806-4156-4af3-b7c4-5ed895ca18aa",
+      "name": "Update Job: published"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"published\",\n  \"jobId\": \"={{ $('Guard State & Acquire Publishing Lock').item.json.jobId }}\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        3136,
+        -144
+      ],
+      "id": "c2cd3014-f136-4390-bc0c-a90b7c88f3f9",
+      "name": "Respond: Success"
+    },
+    {
+      "parameters": {
+        "jsCode": "const jobId = $('Guard State & Acquire Publishing Lock').item?.json?.jobId;\n\nif (!jobId) {\n  return [{ json: { reverted: false, reason: 'No jobId available to revert' } }];\n}\n\nconst supabaseUrl = $env.SUPABASE_URL;\nconst supabaseKey = $env.SUPABASE_SERVICE_KEY;\n\n// Set status back to 'ready_to_publish' so the manager can retry\ntry {\n  await $helpers.request({\n    method: 'PATCH',\n    url: `${supabaseUrl}/rest/v1/content_jobs?id=eq.${jobId}`,\n    headers: {\n      'apikey':        supabaseKey,\n      'Authorization': `Bearer ${supabaseKey}`,\n      'Content-Type':  'application/json',\n      'Prefer':        'return=minimal'\n    },\n    body: JSON.stringify({\n      status:     'ready_to_publish',\n      updated_at: new Date().toISOString()\n    })\n  });\n} catch (revertError) {\n  // Log revert failure but continue to error notification\n}\n\nreturn [{ json: { jobId, reverted: true } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        16,
+        352
+      ],
+      "id": "e1de2549-2347-4d37-bc1b-b9d51600014a",
+      "name": "Revert Publishing Lock"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Guard State & Acquire Publishing Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guard State & Acquire Publishing Lock": {
+      "main": [
+        [
+          {
+            "node": "Is Scheduled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Scheduled?": {
+      "main": [
+        [
+          {
+            "node": "Wait Until Scheduled Time",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Platform Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Until Scheduled Time": {
+      "main": [
+        [
+          {
+            "node": "Fetch Platform Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Platform Content": {
+      "main": [
+        [
+          {
+            "node": "Prepare Publishing Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Publishing Data": {
+      "main": [
+        [
+          {
+            "node": "Post to LinkedIn",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to LinkedIn": {
+      "main": [
+        [
+          {
+            "node": "Did LinkedIn Post Succeed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Did LinkedIn Post Succeed?": {
+      "main": [
+        [
+          {
+            "node": "Mark LinkedIn Published",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark LinkedIn Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark LinkedIn Published": {
+      "main": [
+        [
+          {
+            "node": "Fetch Active Subscribers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Active Subscribers": {
+      "main": [
+        [
+          {
+            "node": "Prepare Email Send Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Email Send Items": {
+      "main": [
+        [
+          {
+            "node": "Has Subscribers?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Subscribers?": {
+      "main": [
+        [
+          {
+            "node": "Send Newsletter Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Newsletter Email": {
+      "main": [
+        [
+          {
+            "node": "Deduplicate — Take First Item Only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduplicate — Take First Item Only": {
+      "main": [
+        [
+          {
+            "node": "Update Job: published",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Job: published": {
+      "main": [
+        [
+          {
+            "node": "Respond: Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "41c13a82-2426-471c-add1-f5494245bd6e",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "2deb896e35ece9893afc9da762628a38544c5bbfa04f1b5dd4fa4b88c3111cde"
+  },
+  "id": "jHw4crKz4aT5JWUT",
+  "tags": []
+}

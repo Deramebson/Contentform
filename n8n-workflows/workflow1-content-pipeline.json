@@ -1,0 +1,172 @@
+{
+  "name": "Workflow 1 – Content Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "content-pipeline",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode"
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.inputType}}",
+              "operation": "equals",
+              "value2": "url"
+            }
+          ]
+        }
+      },
+      "id": "if-url",
+      "name": "Is URL?",
+      "type": "n8n-nodes-base.if",
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{$json.inputText}}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "http-scrape",
+      "name": "Scrape URL",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [650, 200]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "complete",
+        "modelId": { "__rl": true, "value": "gpt-4o", "mode": "list" },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "Summarize the following webpage text into: core idea, key points (3-5 bullets), unique angle. Return plain text."
+            },
+            {
+              "role": "user",
+              "content": "={{$json.data}}"
+            }
+          ]
+        },
+        "options": { "maxTokens": 600, "temperature": 0.3 }
+      },
+      "id": "ai-summarize",
+      "name": "AI Summarize URL",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "position": [850, 200]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "complete",
+        "modelId": { "__rl": true, "value": "gpt-4o", "mode": "list" },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an SEO content expert. Generate 3 distinct article drafts in JSON array format. Each draft must have: angle (tactical|opinion|data_driven), title, meta_description, body (markdown with H2/H3s), keywords {primary, short_tail[], long_tail[]}, word_count. Each draft covers the same topic from a different strategic angle."
+            },
+            {
+              "role": "user",
+              "content": "=TOPIC: {{$json.topic || $json.message}}\n\nGenerate all 3 drafts. Return a JSON array with exactly 3 objects."
+            }
+          ]
+        },
+        "options": {
+          "maxTokens": 6000,
+          "temperature": 0.7,
+          "responseFormat": "json_object"
+        }
+      },
+      "id": "ai-generate-drafts",
+      "name": "AI Generate 3 Drafts",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceRole",
+        "operation": "insert",
+        "tableId": "drafts",
+        "fieldsToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "job_id",           "fieldValue": "={{$('Webhook Trigger').item.json.jobId}}" },
+            { "fieldId": "angle",            "fieldValue": "={{$json.angle}}" },
+            { "fieldId": "title",            "fieldValue": "={{$json.title}}" },
+            { "fieldId": "meta_description", "fieldValue": "={{$json.meta_description}}" },
+            { "fieldId": "body",             "fieldValue": "={{$json.body}}" },
+            { "fieldId": "keywords",         "fieldValue": "={{JSON.stringify($json.keywords)}}" },
+            { "fieldId": "word_count",       "fieldValue": "={{$json.word_count}}" }
+          ]
+        }
+      },
+      "id": "supabase-insert-drafts",
+      "name": "Store Drafts in Supabase",
+      "type": "n8n-nodes-base.supabase",
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceRole",
+        "operation": "update",
+        "tableId": "content_jobs",
+        "filterType": "manual",
+        "filtersUi": {
+          "values": [{ "fieldName": "id", "condition": "eq", "fieldValue": "={{$('Webhook Trigger').item.json.jobId}}" }]
+        },
+        "fieldsUi": {
+          "values": [{ "name": "status", "value": "drafts_ready" }]
+        }
+      },
+      "id": "update-job-status",
+      "name": "Update Job: drafts_ready",
+      "type": "n8n-nodes-base.supabase",
+      "position": [1450, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"status\": \"drafts_ready\", \"jobId\": \"{{$('Webhook Trigger').item.json.jobId}}\"}"
+      },
+      "id": "respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [1650, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger":       { "main": [[{ "node": "Is URL?", "type": "main", "index": 0 }]] },
+    "Is URL?":               {
+      "main": [
+        [{ "node": "Scrape URL", "type": "main", "index": 0 }],
+        [{ "node": "AI Generate 3 Drafts", "type": "main", "index": 0 }]
+      ]
+    },
+    "Scrape URL":            { "main": [[{ "node": "AI Summarize URL", "type": "main", "index": 0 }]] },
+    "AI Summarize URL":      { "main": [[{ "node": "AI Generate 3 Drafts", "type": "main", "index": 0 }]] },
+    "AI Generate 3 Drafts":  { "main": [[{ "node": "Store Drafts in Supabase", "type": "main", "index": 0 }]] },
+    "Store Drafts in Supabase": { "main": [[{ "node": "Update Job: drafts_ready", "type": "main", "index": 0 }]] },
+    "Update Job: drafts_ready": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": ["content-automation"],
+  "triggerCount": 1,
+  "updatedAt": "2026-03-25T16:41:23.000Z",
+  "versionId": "1"
+}

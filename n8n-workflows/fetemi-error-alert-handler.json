@@ -1,0 +1,90 @@
+{
+  "name": "fetemi-error-alert-handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "c8e91f01-94fe-43d2-af13-021854d185d9",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "sendTo": "deramebson@gmail.com",
+        "subject": "=🚨 n8n Workflow Error — {{ $json.workflow.name }}",
+        "emailType": "text",
+        "message": "=A workflow has failed and needs your attention. Workflow: {{ $json.workflow.name }} Error Message: {{ $json.execution.error.message }} Time of Failure: {{ $json.execution.startedAt }} Execution ID: {{ $json.execution.id }}  Log into n8n to view the full execution log and investigate",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        208,
+        0
+      ],
+      "id": "4f0ca028-3a02-4220-acce-2b5ca372c3a9",
+      "name": "Send Error Alert Email",
+      "webhookId": "62fa54a7-0273-481e-9192-2f9b5f65213a",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "n6X7BhzDoHHhYGbr",
+          "name": "Gmail account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        416,
+        0
+      ],
+      "id": "e78ef754-4b99-4927-b67e-70d02590ddf6",
+      "name": "Respond to Webhook"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Send Error Alert Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Error Alert Email": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "92f67113-50e1-431f-ab43-a8b689dc2517",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "2deb896e35ece9893afc9da762628a38544c5bbfa04f1b5dd4fa4b88c3111cde"
+  },
+  "id": "7WtfIvME8NdA4pBp",
+  "tags": []
+}

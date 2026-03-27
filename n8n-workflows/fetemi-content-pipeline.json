@@ -1,0 +1,804 @@
+{
+  "name": "fetemi-content-pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "content-pipeline",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "31420012-4386-4cbc-9637-5a4c10285a56",
+      "name": "Webhook",
+      "webhookId": "a5f82b15-d3fa-4455-9eff-d940a1d638f9",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "EqbovBt0CQN8GmB2",
+          "name": "fetemi-webhook-secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pull the data sent by Antigravity\nconst body = $input.first().json.body || $input.first().json;\n\nconst jobId     = body.jobId;\nconst inputType = body.inputType;\nconst inputText = body.inputText;\n\n// ── FIELD VALIDATION ──\nif (!jobId || jobId.trim().length === 0) {\n  throw new Error('VALIDATION_FAILED: jobId is missing from the request.');\n}\n\nif (!inputType || !['idea', 'url'].includes(inputType)) {\n  throw new Error('VALIDATION_FAILED: inputType must be \"idea\" or \"url\". Received: ' + inputType);\n}\n\nif (!inputText || inputText.trim().length < 10) {\n  throw new Error('VALIDATION_FAILED: inputText is missing or too short. Minimum 10 characters.');\n}\n\n// ── URL FORMAT VALIDATION ──\nif (inputType === 'url') {\n  try {\n    const parsed = new URL(inputText.trim());\n    if (!['http:', 'https:'].includes(parsed.protocol)) {\n      throw new Error('Bad protocol');\n    }\n  } catch {\n    throw new Error('VALIDATION_FAILED: inputText must be a valid URL starting with https://');\n  }\n}\n\n// ── LIFECYCLE GUARD ──\n// Check Supabase to confirm this job is still in 'pending' status.\n// If it is already 'drafts_ready' or beyond, this is a duplicate\n// request and we must stop here.\nconst supabaseUrl = $env.SUPABASE_URL;\nconst supabaseKey = $env.SUPABASE_SERVICE_KEY;\n\nconst response = await $helpers.request({\n  method: 'GET',\n  url: `${supabaseUrl}/rest/v1/content_jobs?id=eq.${jobId.trim()}&select=id,status`,\n  headers: {\n    'apikey': supabaseKey,\n    'Authorization': `Bearer ${supabaseKey}`\n  }\n});\n\nconst jobs = JSON.parse(response);\n\nif (!jobs || jobs.length === 0) {\n  throw new Error(`LIFECYCLE_GUARD: Job ${jobId} not found in Supabase. Has it been created yet?`);\n}\n\nconst job = jobs[0];\n\nif (job.status !== 'pending') {\n  throw new Error(\n    `LIFECYCLE_GUARD: Job ${jobId} is in status \"${job.status}\". ` +\n    `Content pipeline only runs on \"pending\" jobs. This looks like a duplicate submission.`\n  );\n}\n\n// ── All checks passed — pass clean data forward ──\nreturn [{\n  json: {\n    jobId: jobId.trim(),\n    inputType: inputType.trim(),\n    inputText: inputText.trim()\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        0
+      ],
+      "id": "a8ee731e-7a9b-4804-8ef5-e05b8c1426f1",
+      "name": "Validate Input & Guard State"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "2a9db4dc-49fd-4399-9420-7f02f43a549c",
+              "leftValue": "={{ $json.inputType }}",
+              "rightValue": "url",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        416,
+        0
+      ],
+      "id": "bad82865-e24a-4506-a94a-103479540df2",
+      "name": "Is URL Input?"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.inputText }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        624,
+        -96
+      ],
+      "id": "51ea296a-3d8e-4195-b5b8-0637af519753",
+      "name": "Scrape URL",
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "c0258266-c1a3-4285-96f1-a0b204fb1d13",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "empty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        832,
+        -96
+      ],
+      "id": "18a5ee2c-9f73-404b-a28e-40e8c98cebbe",
+      "name": "Did Scrape Succeed?"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "9b919c05-0634-4157-95e7-fe4e8644d306",
+              "name": "finalTopic",
+              "value": "={{ $('Validate Input & Guard State').item.json.inputText }}",
+              "type": "string"
+            },
+            {
+              "id": "5e0c97e3-b9ff-4436-9f3c-5127b726659f",
+              "name": "scrapeFailed",
+              "value": true,
+              "type": "boolean"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1040,
+        0
+      ],
+      "id": "ad78d62a-75f8-4f4c-9282-64ccbd92893d",
+      "name": "Fallback: Use URL as Idea"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawText = $input.first().json.data || \n                $input.first().json.body || \n                $input.first().json.html || \n                '';\n\nif (!rawText || rawText.trim().length === 0) {\n  throw new Error('SCRAPE_FAILED: No text content returned from the URL. The page may require JavaScript to load.');\n}\n\n// Strip HTML tags and clean up whitespace\nconst cleanText = rawText\n  .replace(/<script[^>]*>[\\s\\S]*?<\\/script>/gi, '')\n  .replace(/<style[^>]*>[\\s\\S]*?<\\/style>/gi, '')\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/\\s+/g, ' ')\n  .trim();\n\nif (cleanText.length < 100) {\n  throw new Error('SCRAPE_FAILED: After cleaning, the text is too short. The page may be JavaScript-rendered and not scrapeable with a basic HTTP request.');\n}\n\n// Truncate to 8000 characters to stay within OpenAI token limits\nconst truncated = cleanText.substring(0, 8000);\n\nreturn [{ json: { cleanedText: truncated } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        -192
+      ],
+      "id": "437a42e0-029c-4975-abd7-aa7e1c68a2ee",
+      "name": "Clean & Truncate Scraped Text"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o",
+          "mode": "list",
+          "cachedResultName": "GPT-4O"
+        },
+        "responses": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a content strategist. Read the text provided and summarise it into a clear content brief.\n\nReturn a plain text paragraph of 2-3 sentences that captures:\n  1. The core idea of the article\n  2. The main audience it targets\n  3. The unique angle or perspective it takes\n\nDo not use bullet points. Do not use headings. Return only the summary paragraph."
+            },
+            {
+              "content": "={{ $json.cleanedText }}"
+            }
+          ]
+        },
+        "builtInTools": {},
+        "options": {
+          "maxTokens": 600,
+          "temperature": 0.3
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.1,
+      "position": [
+        1248,
+        -192
+      ],
+      "id": "952ced84-ba6e-4bb7-ad19-6ad6cf484ac2",
+      "name": "AI Summarise URL Content",
+      "credentials": {
+        "openAiApi": {
+          "id": "LDeavkIKywRAv26n",
+          "name": "OpenAi account 8"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "38049081-4c7e-404a-bf60-629acadc3209",
+              "name": "finalTopic",
+              "value": "={{ $json.choices?.[0]?.message?.content || $json.output?.[0]?.content?.[0]?.text || $json.text }}",
+              "type": "string"
+            },
+            {
+              "id": "eaaff0f5-8095-46f1-b947-4ab20c280669",
+              "name": "jobId",
+              "value": "={{ $('Validate Input & Guard State').item.json.jobId }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1600,
+        -192
+      ],
+      "id": "8a3e084a-dde3-46f1-b947-4ab20c280669",
+      "name": "Set Topic from URL Summary"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "7ef41176-c555-41b7-983e-b2df5160377b",
+              "name": "finalTopic",
+              "value": "={{ $json.inputText }}",
+              "type": "string"
+            },
+            {
+              "id": "1a6751b7-2ad3-41e0-a0df-b5a432e43774",
+              "name": "jobId",
+              "value": "={{ $json.jobId }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        624,
+        96
+      ],
+      "id": "c72d134b-dc81-4266-aa0b-5828547899b8",
+      "name": "Set Topic from Raw Idea"
+    },
+    {
+      "parameters": {
+        "mode": "chooseBranch",
+        "useDataOfInput": 2
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1712,
+        80
+      ],
+      "id": "9a6a3b9f-91d5-4fcd-97bd-1030f311f0ae",
+      "name": "Merge URL and Idea Paths"
+    },
+    {
+      "parameters": {
+        "jsCode": "const finalTopic = $input.first().json.finalTopic;\nconst jobId      = $input.first().json.jobId;\n\nif (!finalTopic || finalTopic.trim().length === 0) {\n  throw new Error('PREP_FAILED: finalTopic is empty. Cannot generate drafts without a topic.');\n}\n\nreturn [\n  {\n    json: {\n      jobId,\n      finalTopic,\n      draftNumber: 1,\n      angle: 'tactical',\n      angleInstruction: `Write this as a practical how-to guide. \\nFocus on actionable numbered steps the reader can implement today. \\nUse concrete examples, specific tools, and clear instructions. \\nSpeak to someone who is new to this topic and wants to take action immediately.`\n    }\n  },\n  {\n    json: {\n      jobId,\n      finalTopic,\n      draftNumber: 2,\n      angle: 'thought_leadership',\n      angleInstruction: `Write this as an expert opinion piece. \\nShare a strong, well-reasoned perspective on the topic — it is fine to be contrarian. \\nReference industry context, broader trends, and speak with authority. \\nTarget experienced professionals who think critically about their field.`\n    }\n  },\n  {\n    json: {\n      jobId,\n      finalTopic,\n      draftNumber: 3,\n      angle: 'data_driven',\n      angleInstruction: `Write this as a data-driven analysis. \\nInclude statistics, research findings, and trend data throughout. \\nIf exact figures are unavailable, use clearly labelled illustrative examples (e.g. \"Studies suggest that approximately X%...\"). \\nBreak down what the data means and what readers should do with the insights.`\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        80
+      ],
+      "id": "22ad4769-e13a-4ecf-8ac2-fc2f393df130",
+      "name": "Prepare Draft Items for Loop"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o",
+          "mode": "list",
+          "cachedResultName": "GPT-4O"
+        },
+        "responses": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert SEO content writer. Write one complete, high-quality article.\\n\\nSTRICT SEO REQUIREMENTS — follow every rule:\\n1. Start with exactly one META line at the very top: META: [your meta description here — max 160 characters, includes primary keyword]\\n2. Then write the article starting with exactly one H1 title using markdown: # [Title Here]\\n3. The H1 title MUST contain the primary keyword\\n4. The primary keyword MUST appear within the first 100 words of the body\\n5. Use H2 headings (##) for main sections and H3 headings (###) for subsections\\n6. Each main section should be 700-800 words\\n7. Paragraphs must be 2-3 sentences maximum — never longer\\n8. Include 2-3 relevant links naturally in the text, formatted as [anchor text](URL)\\n9. Write at a Grade 7 readability level — clear, direct, simple language\\n10. At the very end, add one line: IMAGE: [describe a relevant image for this article]\\n\\nMINIMUM WORD COUNT: 900 words for the full article body.\\n\\nReturn the article in this exact format and nothing else:\\nMETA: [meta description]\\n\\n# [H1 Title]\\n\\n[Article body with H2 and H3 sections]\\n\\nIMAGE: [image description]"
+            },
+            {
+              "content": "=Topic: {{ $json.finalTopic }}\\n\\nAngle instruction: {{ $json.angleInstruction }}\\n\\nWrite the complete article now. Follow all SEO requirements exactly."
+            }
+          ]
+        },
+        "builtInTools": {},
+        "options": {
+          "maxTokens": 4000,
+          "temperature": 0.7
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.1,
+      "position": [
+        2128,
+        80
+      ],
+      "id": "1d5f357c-1f29-4437-a2cc-8d19f5216a45",
+      "name": "AI Generate SEO Draft",
+      "credentials": {
+        "openAiApi": {
+          "id": "LDeavkIKywRAv26n",
+          "name": "OpenAi account 8"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\n\n// Get all items from the source node once to avoid repeated lookups\nconst sourceItems = $(\"Prepare Draft Items for Loop\").all();\n\nfor (const item of items) {\n  // ── Retrieve input data using the paired index ──\n  // We use the pairedItem index to look up the correct original data (jobId, draftNumber, etc.)\n  const pairedIndex = (item.pairedItem && typeof item.pairedItem === 'object') ? item.pairedItem.item : (typeof item.pairedItem === 'number' ? item.pairedItem : 0);\n  const inputData = sourceItems[pairedIndex]?.json || {};\n  \n  const draftNumber = inputData.draftNumber || 'unknown';\n  const angle = inputData.angle || 'unknown';\n  const jobId = inputData.jobId || 'unknown';\n\n  // ── Support both traditional and LangChain/v2.1 AI response formats ──\n  const rawContent = item.json.choices?.[0]?.message?.content || \n                    item.json.output?.[0]?.content?.[0]?.text || \n                    item.json.text || '';\n\n  // ── Check OpenAI returned something ──\n  if (!rawContent || rawContent.trim().length === 0) {\n    throw new Error(\n      `AI_OUTPUT_INVALID: OpenAI returned empty content for draft ${draftNumber}.`\n    );\n  }\n\n  // ── Extract META line ──\n  const metaMatch = rawContent.match(/^META:\\s*(.+)/m);\n  const metaDescription = metaMatch ? metaMatch[1].trim() : '';\n\n  // ── Extract H1 title ──\n  const titleMatch = rawContent.match(/^#\\s+(.+)/m);\n  const title = titleMatch ? titleMatch[1].trim() : '';\n\n  // ── Extract IMAGE suggestion ──\n  const imageMatch = rawContent.match(/^IMAGE:\\s*(.+)/m);\n  const imageSuggestion = imageMatch ? imageMatch[1].trim() : '';\n\n  // ── Build clean body — remove META and IMAGE lines ──\n  const body = rawContent\n    .replace(/^META:\\s*.+\\n?/m, '')\n    .replace(/^IMAGE:\\s*.+\\n?/m, '')\n    .trim();\n\n  // ── VALIDATION CHECKS ──\n  const errors = [];\n\n  if (!title || title.length < 5) {\n    errors.push('Missing or too-short H1 title');\n  }\n\n  if (!metaDescription) {\n    errors.push('Missing META description');\n  }\n\n  if (metaDescription.length > 165) {\n    errors.push(`META description too long: ${metaDescription.length} characters (max 160)`);\n  }\n\n  const wordCount = body.split(/\\s+/).filter(w => w.length > 0).length;\n  if (wordCount < 300) {\n    errors.push(`Body too short: ${wordCount} words (minimum 300)`);\n  }\n\n  if (errors.length > 0) {\n    throw new Error(\n      `AI_OUTPUT_INVALID: Draft ${draftNumber} (${angle}) failed validation: ${errors.join('; ')}`\n    );\n  }\n\n  results.push({\n    json: {\n      jobId:           jobId,\n      draftNumber:     draftNumber,\n      angle:           angle,\n      title:           title,\n      metaDescription: metaDescription,\n      body:            body,\n      imageSuggestion: imageSuggestion,\n      wordCount:       wordCount\n    }\n  });\n}\n\nreturn results;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2480,
+        80
+      ],
+      "id": "c3f5532d-9606-40e4-99f5-37e85bace306",
+      "name": "Parse & Validate AI Output"
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "tableId": "drafts",
+        "columnToTestOn": "job_id,angle",
+        "fieldsToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "job_id",
+              "fieldValue": "={{ $json.jobId }}"
+            },
+            {
+              "fieldId": "angle",
+              "fieldValue": "={{ $json.angle }}"
+            },
+            {
+              "fieldId": "title",
+              "fieldValue": "={{ $json.title }}"
+            },
+            {
+              "fieldId": "meta_description",
+              "fieldValue": "={{ $json.metaDescription }}"
+            },
+            {
+              "fieldId": "body",
+              "fieldValue": "={{ $json.body }}"
+            },
+            {
+              "fieldId": "word_count",
+              "fieldValue": "={{ $json.wordCount }}"
+            },
+            {
+              "fieldId": "image_suggestion",
+              "fieldValue": "={{ $json.imageSuggestion }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        2688,
+        80
+      ],
+      "id": "3d6a880a-63e5-4219-86eb-414a020d6d9f",
+      "name": "Upsert Draft"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Node 13 ran 3 times — one per draft.\n// We only need one item to update the job status once.\nconst first = $input.first();\nreturn [{ json: { jobId: first.json.jobId } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2896,
+        80
+      ],
+      "id": "e1eafea6-bb22-4ef9-b2b2-cd04748bbf75",
+      "name": "Deduplicate — Take First Item Only"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "tableId": "content_jobs",
+        "filterType": "manual",
+        "filtersUi": {
+          "values": [
+            {
+              "fieldName": "id",
+              "condition": "eq",
+              "fieldValue": "={{ $json.jobId }}"
+            }
+          ]
+        },
+        "fieldsUi": {
+          "values": [
+            {
+              "name": "status",
+              "value": "drafts_ready"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        3104,
+        80
+      ],
+      "id": "ef1d589a-f7b7-4fc5-aabf-0d844bbb77b1",
+      "name": "Update Job: drafts_ready"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"drafts_ready\",\n  \"jobId\": \"={{ $('Validate Input & Guard State').item.json.jobId }}\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        3312,
+        80
+      ],
+      "id": "3384dbbe-4dd3-4d6c-945f-e7376b5cf520",
+      "name": "Respond: Success"
+    },
+    {
+      "parameters": {
+        "jsCode": "const errorData = $input.first().json;\nconst jobId = $('Validate Input & Guard State').item?.json?.jobId || 'unknown';\n\nreturn [{\n  json: {\n    jobId,\n    workflowStage: 'content-pipeline',\n    errorMessage: errorData.error?.message || JSON.stringify(errorData.error) || 'Unknown error',\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        32,
+        592
+      ],
+      "id": "9e8a03b8-c395-42f9-be4b-0d487dc80093",
+      "name": "Build Error Payload"
+    },
+    {
+      "parameters": {
+        "tableId": "logs",
+        "fieldsToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "job_id",
+              "fieldValue": "={{ $json.jobId }}"
+            },
+            {
+              "fieldId": "step",
+              "fieldValue": "={{ $json.workflowStage }}"
+            },
+            {
+              "fieldId": "status",
+              "fieldValue": "error"
+            },
+            {
+              "fieldId": "message",
+              "fieldValue": "={{ $json.errorMessage }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        240,
+        592
+      ],
+      "id": "01ad6aab-473b-48c5-9b2a-6a6f3fa46a35",
+      "name": "Log Error to Supabase"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "tableId": "content_jobs",
+        "filterType": "manual",
+        "filtersUi": {
+          "values": [
+            {
+              "fieldName": "id",
+              "condition": "eq",
+              "fieldValue": "={{ $json.jobId }}"
+            }
+          ]
+        },
+        "fieldsUi": {
+          "values": [
+            {
+              "name": "status",
+              "value": "failed"
+            },
+            {
+              "name": "error_message",
+              "value": "={{ $json.errorMessage }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        508,
+        509
+      ],
+      "id": "60b7cbe9-935d-4eba-bc39-d4a6c9a857a6",
+      "name": "Mark Job as Failed"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"failed\",\n  \"error\": \"={{ $('Build Error Payload').item.json.errorMessage }}\"\n}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        656,
+        592
+      ],
+      "id": "0722f312-c6e6-4922-a6d7-23cf29a29195",
+      "name": "Respond: Error"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Input & Guard State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input & Guard State": {
+      "main": [
+        [
+          {
+            "node": "Is URL Input?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is URL Input?": {
+      "main": [
+        [
+          {
+            "node": "Scrape URL",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set Topic from Raw Idea",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scrape URL": {
+      "main": [
+        [
+          {
+            "node": "Did Scrape Succeed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Did Scrape Succeed?": {
+      "main": [
+        [
+          {
+            "node": "Clean & Truncate Scraped Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fallback: Use URL as Idea",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean & Truncate Scraped Text": {
+      "main": [
+        [
+          {
+            "node": "AI Summarise URL Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Summarise URL Content": {
+      "main": [
+        [
+          {
+            "node": "Set Topic from URL Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Topic from URL Summary": {
+      "main": [
+        [
+          {
+            "node": "Merge URL and Idea Paths",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Topic from Raw Idea": {
+      "main": [
+        [
+          {
+            "node": "Merge URL and Idea Paths",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fallback: Use URL as Idea": {
+      "main": [
+        [
+          {
+            "node": "Merge URL and Idea Paths",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge URL and Idea Paths": {
+      "main": [
+        [
+          {
+            "node": "Prepare Draft Items for Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Draft Items for Loop": {
+      "main": [
+        [
+          {
+            "node": "AI Generate SEO Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Generate SEO Draft": {
+      "main": [
+        [
+          {
+            "node": "Parse & Validate AI Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Validate AI Output": {
+      "main": [
+        [
+          {
+            "node": "Update a row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update a row": {
+      "main": [
+        [
+          {
+            "node": "Deduplicate — Take First Item Only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduplicate — Take First Item Only": {
+      "main": [
+        [
+          {
+            "node": "Update Job: drafts_ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Job: drafts_ready": {
+      "main": [
+        [
+          {
+            "node": "Respond: Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Error Payload": {
+      "main": [
+        [
+          {
+            "node": "Log Error to Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error to Supabase": {
+      "main": [
+        [
+          {
+            "node": "Mark Job as Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Job as Failed": {
+      "main": [
+        [
+          {
+            "node": "Respond: Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "1dcfa58c-bed8-4b93-8bc9-78839346b749",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "2deb896e35ece9893afc9da762628a38544c5bbfa04f1b5dd4fa4b88c3111cde"
+  },
+  "id": "ZIpgeU6w0Gqk5pu8",
+  "tags": []
+}
